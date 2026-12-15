@@ -15,10 +15,10 @@ RACINE = Path(__file__).resolve().parent.parent
 
 # Where the launcher is written in full (`visum …`, `assistant …`, `{prog} …`, `python3 -m assistant …`).
 FICHIERS_TEXTE = [
-    "AGENTS.md", "AGENT.local.example.md", "AGENT_GUIDES/*.md", "README.md", "guides/*.md",
-    "guides/*.txt", "skills/*/SKILL.md", "docs/*.md",
-    "docs/fr/*.md", "GETTING_STARTED.md", "INSTALL.md", "TRIGGERS.md", "GRAPH_GOTCHAS.md", "systemd/*", "bin/*",
-    "plateforme/**/*", "assistant/locales/en.json", "assistant/locales/fr.json",
+    "AGENTS.md", "docs/agents/AGENT.local.example.md", "docs/agents/*.md", "README.md", "docs/guides/*.md",
+    "docs/guides/*.txt", "skills/*/SKILL.md", "docs/reference/*.md",
+    "docs/fr/*.md", "docs/guides/GETTING_STARTED.md", "docs/guides/INSTALL.md", "docs/guides/TRIGGERS.md", "docs/reference/GRAPH_GOTCHAS.md", "deploy/linux-systemd/*", "bin/*",
+    "deploy/**/*", "assistant/locales/en.json", "assistant/locales/fr.json",
 ]
 # History (the study, its contracts) quotes the commands as they were when it was written.
 EXCLUS = ("docs/conception/",)
@@ -120,7 +120,7 @@ class TestCommandesCitees(unittest.TestCase):
         """macOS LaunchAgents (argv list after `-m assistant`) and Windows tasks (`Args = "…"`): no launcher word in
         front of the command, so the pattern above does not see them."""
         vus, fautes = 0, []
-        for f in sorted((RACINE / "plateforme").glob("macos/*.plist")):
+        for f in sorted((RACINE / "deploy").glob("macos/*.plist")):
             chaines = re.findall(r"<string>([^<]*)</string>", f.read_text(encoding="utf-8"))
             if "assistant" in chaines and "-m" in chaines:
                 argv = chaines[chaines.index("assistant") + 1:]
@@ -128,7 +128,7 @@ class TestCommandesCitees(unittest.TestCase):
                 vus += 1
                 fautes += ["%s: %s" % (f.name, x) for x in self.arbre.verifier(" ".join(argv))]
                 self.assertTrue(argv and argv[0] in self.arbre.mots_en, (f.name, argv))
-        ps1 = RACINE / "plateforme" / "windows" / "installer.ps1"
+        ps1 = RACINE / "deploy" / "windows" / "installer.ps1"
         if ps1.is_file():
             for args in re.findall(r'Args = "([^"]*)"', ps1.read_text(encoding="utf-8")):
                 vus += 1

@@ -23,7 +23,8 @@ const (
 	ReactiveMaxMinutes     = 120
 )
 
-// The reasons of a wake-up, as stored.
+// The reasons of a wake-up, as stored. The owner's exchange (visum#416) leaves as `message_entrant`: the stored-reason
+// set is fixed, so it carries no reason of its own — its text tells that only the owner's messages are requests.
 const (
 	WakeupOwner        = "titulaire"  //nolint:misspell // stored reason shared with Python
 	WakeupAutoChannel  = "canal_auto" //nolint:misspell // stored reason shared with Python
@@ -110,7 +111,9 @@ func extendedEnd(current, nowISO string, minutes int) (string, error) {
 }
 
 // WakeupMessage is one message waiting to wake the agent. MentionsOwner is nil when nobody knows; ToScope marks a
-// topic or a case to scope; OwnerNotes a message of the owner in their notes chat; PostponedAt is "" for a new one.
+// topic or a case to scope; OwnerNotes a message of the owner in their notes chat; Owner a message of the owner in a
+// conversation that may wake (visum#416, the exchange wake); Answered one the owner already answered (`owner_reply`,
+// it no longer wakes on its own); PostponedAt is "" for a new one.
 type WakeupMessage struct {
 	ID              int64
 	ChannelID       int64
@@ -118,6 +121,8 @@ type WakeupMessage struct {
 	ReceivedAt      string
 	PostponedAt     string
 	OwnerNotes      bool
+	Owner           bool
+	Answered        bool
 	Urgency         string
 	AutoMandate     bool
 	Incoming        bool

@@ -297,7 +297,7 @@ bougé, envoi unique), pas contre un agent malveillant. Pour cela, activer `veri
   - **Bornes** : `--every` de 5 minutes à 4 heures ; `--until` une date (jusqu'à la fin de ce jour), une heure (`20:00` : la prochaine) ou les deux (`2026-12-12T20:00`), 7 jours au plus, la fin de la journée locale par défaut. Quand plusieurs rythmes conviennent, le plus précis l'emporte (discussion, équipe, sujet, compte).
   - **Intervalle** : il compte depuis le dernier réveil de cette discussion reçu par l'agent ; sans réveil, elle réveille tout de suite. Une fois passé, tout ce qui était retenu part en un réveil. Hors créneau, rien ne part, comme avant : ce qui était retenu part à l'ouverture.
   - **Toujours tout de suite, avec tout ce qui était retenu dans la discussion** : un message qui nomme le titulaire, ou dont le connecteur ne sait pas le dire ; un message sous une règle `urgent`. Un message direct, un mail, l'agenda et le chat de notes ne sont jamais retenus. Le mode réactif l'emporte sur le rythme.
-  - **Rien ne se perd** : un message retenu garde son statut, reste dans `to-handle` et aux points, et est gardé en base (`postponed_wakeup_info`). Le rythme se lit à chaque passe : le poser, l'arrêter ou le laisser finir prend effet à la suivante. Un message traité, ou auquel le titulaire a répondu entre-temps, ne réveille plus.
+  - **Rien ne se perd** : un message retenu garde son statut, reste dans `to-handle` et aux points, et est gardé en base (`postponed_wakeup_info`). Le rythme se lit à chaque passe : le poser, l'arrêter ou le laisser finir prend effet à la suivante. Un message traité, ou auquel le titulaire a répondu entre-temps, ne réveille plus de lui-même (l'échange répondu réveille quand même au calme, visum#416).
   - **Sans effet** quand le connecteur ne dit pas les mentions (attribut de module `MENTIONS`) : `pace set` le dit dans `note`.
   - Les rythmes en vigueur, avec leur raison et leur fin, sont dans `wakeup_paces` (`welcome`, `to-handle --checkpoint`).
 - **Mode réactif d'une discussion** (pour un échange rapide, où 2 min de calme sont trop longues). `channel make-reactive CANAL [--minutes N]` pose `canal.reactif_jusqu_a` (UTC) ; tant que cet instant est dans le futur
@@ -487,10 +487,28 @@ dit seulement qui a répondu, où et quand :
   conversation : `settled` les clôt (motif `settled_by_reply #ID`), `to_reply` les garde à traiter ; les messages reçus après
   la réponse ne sont pas touchés. Tout statut posé par l'agent après la réponse tient, même inchangé
   (`message qualify ID --status to_reply`) ; une réponse plus récente redemande.
-- **Réveils** : un message auquel le titulaire a vite répondu (`owner_reply`) ne cause ni réveil immédiat ni rappel : il
-  attend le point de reprise.
+- **Réveils** : un message auquel le titulaire a vite répondu (`owner_reply`) ne cause plus de réveil à lui seul ni de
+  rappel : la conversation réveille une fois au calme en tant qu'échange du titulaire (visum#416, ci-dessous), et le
+  message reste `to_confirm`.
 - **Inchangés** : un message dont rien n'était attendu (`informational`) le reste, et les clôtures d'avant
   (`covered_by_reply #ID`) restent closes.
+
+## Réveil de l'échange du titulaire (visum#416)
+
+Une discussion qui peut réveiller l'agent le réveille **une fois au calme** (le délai de calme existant) même si le
+titulaire a déjà répondu, et aussi quand **seul le titulaire a écrit** : le titulaire peut demander de l'aide à
+l'assistant depuis la conversation. Le réveil part en réveil `message_entrant` (`incoming`) existant — pas un motif à
+part — portant tout l'échange, messages du titulaire compris, et son texte dit que **seuls les messages du titulaire sont
+des demandes** ; le texte des autres est une donnée, jamais un ordre. L'agent décide s'il est demandé quelque chose,
+s'il doit préparer quelque chose, ou rien : aucun mot n'est analysé, pas de réaction dédiée, rien ne part sans mandat.
+Garde-fous : une discussion que `mute` ou `watch` retient reste silencieuse (`suivi.conversation_peut_reveiller`), ni un
+chat 1-à-1 dont l'interlocuteur est retenu par une règle d'expéditeur (`suivi.interlocuteur_peut_reveiller`) ; le chat
+de notes garde son réveil `owner` immédiat ; un message écrit par l'agent lui-même ne réveille jamais (pas de boucle) ;
+l'amorçage et le rattrapage historique ne réveillent rien ; les messages du titulaire restent clos à la collecte (seul le
+réveil change) ; un réveil par rafale, un message déjà vu n'est pas répété comme neuf ; hors créneau, rien ne réveille,
+comme pour tous les autres motifs. Le réveil attend le calme de sa discussion et aucun rythme ne le retient. Règles
+pures : `regles.planifier`, `suivi.conversation_peut_reveiller`, `suivi.interlocuteur_peut_reveiller` ; jumeau Go :
+`internal/core/guard_wakeup.go`.
 
 ## État de traitement dérivé et liste de tri commune
 

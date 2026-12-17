@@ -34,6 +34,13 @@ tranche (marque « 🤖 Assistant » ou id dans `envoi.ref_message` -> assistant
 sinon le titulaire, `de_titulaire=1`, statut `nouveau`, réveil immédiat de motif `titulaire`). Ce chat est « chaud » en permanence dans
 le créneau (relu à chaque tour de la boucle) ; hors créneau la passe ne lit que lui (`notes_hors_creneau`).
 
+ÉCHANGE DU TITULAIRE (visum#416) : le message du titulaire d'une discussion qui peut réveiller (chats et mails, pas une
+discussion muette ou observée, `suivi.conversation_peut_reveiller`, ni dans un chat 1-à-1 un expéditeur tenant
+l'interlocuteur) reste clos à la collecte mais devient candidat d'un réveil `message_entrant` émis au calme de la discussion
+— même quand il a déjà répondu, et même seul. Les messages d'autrui déjà répondus par le titulaire (`deja_repondu`, visum#132
+les écartait) le rejoignent au lieu d'attendre le point, s'ils réveillaient de lui-même. Le réveil dit que seuls les messages
+du titulaire sont des demandes ; un message de l'agent ne réveille jamais (pas de boucle).
+
 Écritures : `depot.inserer/modifier/versionner/ajouter_etat/lier` partout où la table est de référence ou
 historisée ; UPDATE directs réservés à l'état opérationnel volatil (`curseur`, `passe`, `canal.chaud_jusqu_a`).
 `canal.reactif_jusqu_a` n'est jamais écrit par la collecte, qui ne fait que le lire.
@@ -1155,6 +1162,16 @@ def _enregistrer_message(con, lot, m, canal_id, canal_type, now, amorce, infos, 
     if clos_raison:
         depot.ajouter_etat(con, "message_statut", "message_id", mid, "clos", par="code", raison=clos_raison, le=now)
         compte["de_titulaire" if de_titulaire else "amorces"] += 1
+        # visum#416 : le message du titulaire reste clos (seul le réveil change) : il devient candidat du réveil
+        # `message_entrant` de sa discussion — jamais un message de l'agent (pas de boucle), ni à l'amorçage,
+        # ni en rattrapage historique, ni une réponse de réunion nue (visum#88), ni dans une discussion muette,
+        # observée, ou un chat 1-à-1 dont l'interlocuteur est retenu par une règle d'expéditeur.
+        if (de_titulaire and not notes and not amorce and not raison_amorce and not nue
+                and emetteur not in emetteur_mod.DE_AGENT
+                and peut_reveiller_echange(con, lot, canal_id, canal_type, sujet_id)):
+            infos.append({"id": mid, "canal_id": canal_id, "canal_type": canal_type, "urgence": "aucune",
+                          "recu_le": m["recu_le"], "de_titulaire": True, "emetteur": emetteur, "nature": "humain",
+                          "message_entrant": False, "couvert_par_mandat_auto": False, "sujet_a_cadrer": False})
         return
     if notes:       # Le titulaire parle à l'assistant : réveil immédiat `titulaire`, ni « à cadrer » ni urgence
         infos.append({"id": mid, "canal_id": canal_id, "canal_type": canal_type, "urgence": "aucune",
@@ -1264,6 +1281,26 @@ def repondus(con, ids):
     return ids_repondus(depot.tous(con, SQL_DISCUSSIONS % (marques, marques), (*ids, *ids)), ids)
 
 
+def marquer_repondus(infos, faits):
+    """visum#416 : les candidats déjà répondus par le titulaire (`faits`) sont MARQUÉS `deja_repondu` au lieu d'être
+    écartés du plan (visum#132 les attendait au point) : le réveil `message_entrant` les porte, en disant que seuls
+    les messages du titulaire sont des demandes. Rend la liste (les dicts sont marqués sur place)."""
+    for i in infos:
+        if i["id"] in faits:
+            i["deja_repondu"] = True
+    return infos
+
+
+def compter_nouveaux(infos):
+    """Le travail neuf d'une passe (`passe.nouveaux`, `nouveaux_a_traiter`) : le compte d'avant visum#416 (pur). Les
+    candidats d'échange (messages du titulaire clos, sans `notes_titulaire`) et les messages déjà répondus
+    (`deja_repondu`) ne demandent rien — le réveil les porte, mais ils ne sont pas du neuf à traiter ; les messages
+    du titulaire du chat de notes (`notes_titulaire`) et les messages d'autrui neuves comptent, comme avant."""
+    return sum(1 for i in infos
+               if not i.get("deja_repondu")
+               and not (i.get("de_titulaire") and not i.get("notes_titulaire")))
+
+
 def apparier_pieces(lignes, fraiches):
     """[(fresh attachment, id of its known row or None)] (pure): by remote id first, then by name among the rows no
     fresh id claims. The same listing twice pairs everything: nothing is added."""
@@ -1327,6 +1364,44 @@ def _section_message(canal_type):
     if canal_type == "canal_equipe":
         return "canaux_equipe"
     return "mails" if canal_type == "conversation_mail" else "chats"
+
+
+# visum#416 : les discussions qui ont un « échange du titulaire » : les chats et les mails. Le chat de notes a son
+# motif `titulaire` immédiat ; l'agenda a ses règles ; le reste (notes, agenda, autres) n'a pas d'échange.
+CANAUX_ECHANGE = ("chat_1a1", "chat_groupe", "canal_equipe", "conversation_mail")
+
+
+def peut_reveiller_echange(con, lot, canal_id, canal_type, sujet_id=None):
+    """visum#416 : cette discussion peut-elle réveiller l'agent sur l'échange du titulaire ? Une discussion muette
+    ou observée reste silencieuse (`suivi.conversation_peut_reveiller`) ; seules les discussions de `CANAUX_ECHANGE`
+    ont un échange. Dans un chat 1-à-1, une règle d'expéditeur tenant l'interlocuteur (mute/watch) rend la discussion
+    silencieuse dans les deux sens (`suivi.interlocuteur_peut_reveiller`). Lecture seule."""
+    if canal_type not in CANAUX_ECHANGE:
+        return False
+    ref = depot.un(con, "SELECT ref_externe, compte_id FROM canal WHERE id=?", (canal_id,)) or {}
+    canal = {"canal_id": canal_id, "canal_type": canal_type, "ref_externe": ref.get("ref_externe"),
+             "sujet_id": sujet_id, "compte_id": lot.get("compte_id") or ref.get("compte_id")}
+    if not suivi.conversation_peut_reveiller(lot["regles_suivi"], canal):
+        return False
+    if canal_type != "chat_1a1":
+        return True
+    return suivi.interlocuteur_peut_reveiller(lot["regles_suivi"], _interlocuteur_1a1(con, lot, canal_id), canal)
+
+
+def _interlocuteur_1a1(con, lot, canal_id):
+    """visum#416 : la personne de l'autre côté d'un chat 1-à-1, sinon None. D'abord le membre du canal qui n'est pas
+    le titulaire (`canal_membre`) ; sinon l'unique auteur `autrui` du canal. Un nom n'identifie jamais."""
+    titulaire = _titulaire_id(con, lot)
+    membres = depot.tous(con, "SELECT DISTINCT personne_id FROM canal_membre WHERE canal_id=? "
+                              "AND parti_le IS NULL AND personne_id IS NOT NULL", (canal_id,))
+    candidats = [m["personne_id"] for m in membres if m["personne_id"] != titulaire]
+    if len(candidats) == 1:
+        return candidats[0]
+    autrui = depot.tous(con, "SELECT DISTINCT auteur_personne_id FROM message WHERE canal_id=? "
+                             "AND emetteur='autrui' AND auteur_personne_id IS NOT NULL", (canal_id,))
+    if len(autrui) == 1:
+        return autrui[0]["auteur_personne_id"]
+    return None
 
 
 _CACHES_LOT = ("auteurs", "creees", "groupes", "canaux", "rattachement", "sans_rattachement",
@@ -1830,10 +1905,12 @@ def _historique_signe(con, rid):
 
 def _messages_reportes(con):
     """Messages d'une passe précédente dont le réveil attend le calme de leur discussion (lot N18) : les infos de collecte
-    figées en JSON à leur report, plus `reporte_le`. Seuls les messages encore actifs (jamais traités entre-temps)."""
+    figées en JSON à leur report, plus `reporte_le`. Seuls les messages encore actifs (jamais traités entre-temps), et
+    les messages du titulaire (clos à la collecte, visum#416) : le report de leur échange doit survivre à la passe."""
     sortie = []
     for r in depot.tous(con, "SELECT id, reveil_reporte_le, reveil_reporte_info FROM message "
-                             "WHERE reveil_reporte_info IS NOT NULL AND statut IN ('nouveau','a_lire','a_repondre') "
+                             "WHERE reveil_reporte_info IS NOT NULL "
+                             "AND (statut IN ('nouveau','a_lire','a_repondre') OR de_titulaire=1) "
                              "ORDER BY recu_le, id"):
         info = json.loads(r["reveil_reporte_info"])
         info.update({"id": r["id"], "reporte_le": r["reveil_reporte_le"]})
@@ -1885,7 +1962,7 @@ def _noter_reportes(con, reportes):
                 continue
             info = {k: m.get(k) for k in ("canal_id", "canal_type", "urgence", "recu_le", "de_titulaire", "nature",
                                           "message_entrant", "mentionne_titulaire", "couvert_par_mandat_auto", "sujets_a_qualifier",
-                                          "sujet_a_cadrer")}
+                                          "sujet_a_cadrer", "deja_repondu")}
             con.execute("UPDATE message SET reveil_reporte_le=?, reveil_reporte_info=? WHERE id=?",
                         (r["reporte_le"], json.dumps(info), m["id"]))
     return [{"canal_id": r["canal_id"], "messages": len(r["message_ids"]), "reporte_le": r["reporte_le"],
@@ -2126,8 +2203,8 @@ def _transaction_lot(con, ctx, connecteur, resultat, erreur, mode, a_sec, passe_
                              "evenements": {"nouveau": 0, "modifie": 0, "inchange": 0}}
         if resultat is not None:
             infos, compte = ecrire_resultat(con, lot, resultat, now, sections_amorce)
-            faits = repondus(con, [i["id"] for i in infos])     # visum#132 : déjà répondu = attend le point
-            infos = [i for i in infos if i["id"] not in faits]
+            faits = repondus(con, [i["id"] for i in infos])     # visum#416 : déjà répondu = marqué, plus écarté
+            marquer_repondus(infos, faits)
             if resultat.get("curseurs") is not None:
                 en_erreur = lot.get("en_erreur") or {"chats": (), "mails": (), "evenements": ()}
                 actuels = lire_curseurs(con, systeme, compte_id=compte_id or 0)
@@ -2136,7 +2213,7 @@ def _transaction_lot(con, ctx, connecteur, resultat, erreur, mode, a_sec, passe_
                     en_erreur["chats"], en_erreur["mails"], en_erreur["evenements"]), now, compte_id=compte_id or 0)
             avertissements = list(avertissements or []) + lot.get("erreurs", [])
         corriger_emetteurs_envoyes(con)     # course : id d'envoi écrit après la collecte du message
-        nouveaux_reels = len(infos)
+        nouveaux_reels = compter_nouveaux(infos)     # visum#416 (revue) : ni candidats d'échange, ni déjà répondus
         texte_erreur = None
         if erreur:
             texte_erreur = "ECHEC : " + erreur[:400]
@@ -2160,12 +2237,13 @@ def _transaction_lot(con, ctx, connecteur, resultat, erreur, mode, a_sec, passe_
             repetes = _avertissements_a_alerter(con, famille, etiquette, passe_id, statuts) if creneau else []
             reportes_avant = _messages_reportes(con)
             calme = reglages.entier("quiet_minutes")
-            faits = repondus(con, [i["id"] for i in reportes_avant])    # visum#132 : répondu pendant le report
-            _liberer_reportes(con, faits)
+            faits = repondus(con, [i["id"] for i in reportes_avant])    # visum#416 : répondu pendant le report = marqué
+            marquer_repondus(reportes_avant, faits)
             etat = {"maintenant": now,
-                    "messages_nouveaux": [i for i in infos if not i["de_titulaire"] or i.get("notes_titulaire")],
+                    # visum#416 : les messages du titulaire sont des candidats : notes (`titulaire`) ou échange
+                    "messages_nouveaux": infos,
                     "calme_min": calme, "report_max_min": max(regles.REPORT_MAX_MIN, 2 * calme),
-                    "messages_reportes": [i for i in reportes_avant if i["id"] not in faits],
+                    "messages_reportes": reportes_avant,
                     "reveil_ouvert": _reveil_ouvert(con, now, famille),
                     "reveil_titulaire_ouvert": _reveil_titulaire_ouvert(con, now, famille), "point_du_jour": point,
                     "points_emis": points_emis, "hors_creneau": not creneau,

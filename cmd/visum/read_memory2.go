@@ -1,6 +1,7 @@
-// The native read-only memory commands over topics, cases and groups, and the contact
-// inventory (issue #401): `person inventory`, `topic list`, `case list|show` and
-// `group list|show`. Write verbs stay with Python.
+// The native memory commands over topics, cases and groups, and the contact inventory (issue
+// #401): `person inventory`, `topic list`, `case list|show` and `group list|show`. The topic
+// writes are native since #419 (write_memory_topic.go) and the case writes since #419
+// (write_memory_case.go); the group writes stay with Python.
 package main
 
 import (
@@ -213,8 +214,8 @@ func topicGroupDecl() groupDecl {
 			}},
 			native: topicListVerb,
 		},
-		"repo": {internal: "sujet depot"}, //nolint:misspell // internal command name, translated at the boundary
-		"set":  {internal: "sujet poser"}, //nolint:misspell // internal command name, translated at the boundary
+		"repo": {internal: "sujet depot", decl: topicRepoDecl(), native: topicRepoVerb}, //nolint:misspell // internal command name, translated at the boundary
+		"set":  {internal: "sujet poser", decl: topicSetDecl(), native: topicSetVerb},   //nolint:misspell // internal command name, translated at the boundary
 	}
 	return groupDecl{object: "topic", verbs: verbs, order: sortedVerbs(verbs)}
 }
@@ -254,7 +255,7 @@ func runCase(argv []string, req request, prog0 string, stdout, stderr io.Writer)
 
 func caseGroupDecl() groupDecl {
 	verbs := map[string]verbDecl{
-		"link": {internal: "dossier lier"}, //nolint:misspell // internal command name, translated at the boundary
+		"link": {internal: "dossier lier", decl: caseLinkDecl(), native: caseLinkVerb}, //nolint:misspell // internal command name, translated at the boundary
 		"list": {
 			internal: "dossier lister", //nolint:misspell // internal command name, translated at the boundary
 			decl: commandDecl{options: []optDecl{
@@ -264,14 +265,14 @@ func caseGroupDecl() groupDecl {
 			}},
 			native: caseListVerb,
 		},
-		"open": {internal: "dossier ouvrir"}, //nolint:misspell // internal command name, translated at the boundary
+		"open": {internal: "dossier ouvrir", decl: caseOpenDecl(), native: caseOpenVerb}, //nolint:misspell // internal command name, translated at the boundary
 		"show": {
 			internal: "dossier voir", //nolint:misspell // internal command name, translated at the boundary
 			decl:     commandDecl{positionals: []posDecl{{name: "id", required: true}}},
 			native:   caseShowVerb,
 		},
-		"state":  {internal: "dossier etat"},   //nolint:misspell // internal command name, translated at the boundary
-		"unlink": {internal: "dossier delier"}, //nolint:misspell // internal command name, translated at the boundary
+		"state":  {internal: "dossier etat", decl: caseStateDecl(), native: caseStateVerb},     //nolint:misspell // internal command name, translated at the boundary
+		"unlink": {internal: "dossier delier", decl: caseUnlinkDecl(), native: caseUnlinkVerb}, //nolint:misspell // internal command name, translated at the boundary
 	}
 	return groupDecl{object: "case", verbs: verbs, order: sortedVerbs(verbs)}
 }
@@ -418,12 +419,12 @@ func runGroupAnswers(argv []string, req request, prog0 string, stdout, stderr io
 
 func groupAnswerDecl() groupDecl {
 	verbs := map[string]verbDecl{
-		"add": {internal: "groupe ajouter"}, //nolint:misspell // internal command name, translated at the boundary
+		"add": {internal: "groupe ajouter", decl: groupAddDecl(), native: groupAddVerb}, //nolint:misspell // internal command name, translated at the boundary
 		"list": {
 			internal: "groupe lister", //nolint:misspell // internal command name, translated at the boundary
 			native:   groupListVerb,
 		},
-		"member": {internal: "groupe membre"}, //nolint:misspell // internal command name, translated at the boundary
+		"member": {internal: "groupe membre", decl: groupMemberDecl(), native: groupMemberVerb}, //nolint:misspell // internal command name, translated at the boundary
 		"show": {
 			internal: "groupe voir", //nolint:misspell // internal command name, translated at the boundary
 			decl:     commandDecl{positionals: []posDecl{{name: "ref", required: true}}},
@@ -467,36 +468,7 @@ func groupShowVerb(native nativeRead, v *leafValues, internal string, wantJSON b
 		}
 		return failUsage(native, internal, err.Error(), wantJSON, stdout, stderr)
 	}
-	obj := core.NewOrderedObject(
-		fld("id", core.IntValue(profile.ID)),
-		fld("slug", core.StringValue(profile.Slug)),
-		fld("nom", core.StringValue(profile.Name)), //nolint:misspell // internal key, translated at the boundary
-	)
-	members := make([]core.Value, len(profile.Members))
-	for i, member := range profile.Members {
-		members[i] = objectOf(
-			fld("id", core.IntValue(member.ID)),
-			fld("slug", core.StringValue(member.Slug)),
-			fld("nom", core.StringValue(member.Name)),      //nolint:misspell // internal key, translated at the boundary
-			fld("depuis", nullableTextValue(member.Since)), //nolint:misspell // internal key, translated at the boundary
-		)
-	}
-	obj.Set("membres", core.ListValue(members)) //nolint:misspell // internal key, translated at the boundary
-	mandates := make([]core.Value, len(profile.Mandates))
-	for i, usage := range profile.Mandates {
-		mandates[i] = objectOf(
-			fld("mandat", int64PtrValue(usage.Mandate)),  //nolint:misspell // internal key, translated at the boundary
-			fld("titre", nullableTextValue(usage.Title)), //nolint:misspell // internal key, translated at the boundary
-			fld("etat", nullableTextValue(usage.State)),  //nolint:misspell // internal key, translated at the boundary
-			fld("envoi", core.StringValue(usage.Send)),   //nolint:misspell // internal key, translated at the boundary
-		)
-	}
-	obj.Set("mandats", core.ListValue(mandates)) //nolint:misspell // internal key, translated at the boundary
-	ruleIDs := make([]core.Value, len(profile.Rules))
-	for i, id := range profile.Rules {
-		ruleIDs[i] = core.IntValue(id)
-	}
-	obj.Set("regles", core.ListValue(ruleIDs)) //nolint:misspell // internal key, translated at the boundary
+	obj := groupCardObject(profile)
 	if len(profile.Trace) > 0 {
 		trace := make([]core.Value, len(profile.Trace))
 		for i, line := range profile.Trace {
